@@ -1,0 +1,61 @@
+name: Render Rank One
+on:
+  workflow_dispatch:
+  push:
+    paths: ['rank_one.zip', '.github/workflows/render.yml']
+permissions:
+  contents: write
+concurrency:
+  group: rank-one
+  cancel-in-progress: true
+env:
+  VIDEO: 05_rank_one
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Unzip project (you never have to)
+        run: unzip -q -o rank_one.zip -d project
+      - name: Install
+        working-directory: project
+        run: npm ci && npx remotion browser ensure
+      - name: Render part
+        working-directory: project
+        run: |
+          A=$(( ${{ matrix.part }} * 105 ))
+          B=$(( A + 104 )); [ $B -gt 2093 ] && B=2093
+          P=$(printf "%02d" ${{ matrix.part }})
+          npx remotion render src/index.ts Video part_$P.mp4 --frames=$A-$B --muted --codec=h264 --crf=18 --gl=swangle --concurrency=2 --timeout=240000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: project/part_*.mp4
+          retention-days: 1
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: parts, pattern: part-*, merge-multiple: true}
+      - name: Join parts and add the sound
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          unzip -q -o rank_one.zip -d project
+          for f in parts/part_*.mp4; do echo "file '$PWD/$f'"; done > list.txt
+          ffmpeg -v error -f concat -safe 0 -i list.txt -c copy silent.mp4
+          ffmpeg -v error -i silent.mp4 -i project/public/rank/voice.wav -i project/public/rank/bed.wav \
+            -filter_complex "[1:a][2:a]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]" \
+            -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 192k -movflags +faststart Rank_One.mp4
+      - name: Publish the MP4 (direct download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "rank-one-${{ github.run_number }}" Rank_One.mp4 --title "Rank One (render ${{ github.run_number }})" --notes "Tap Rank_One.mp4 to download."
